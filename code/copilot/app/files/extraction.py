@@ -2,7 +2,6 @@ import asyncio
 import json
 from typing import Tuple
 
-import aiohttp
 from app.agents.summarizer import SummarizerAgent
 from app.logs import setup_logging
 from azure.ai.contentunderstanding import ContentUnderstandingClient
@@ -46,80 +45,18 @@ class FileExtractionClient:
             endpoint=endpoint, credential=credential
         )
 
-    async def extract_data(self, file_url: str) -> AnalysisContent | None:
-        """
-        Extract data from a document at the given URL.
-
-        :param self: The instance of the FileExtractionClient.
-        :type self: FileExtractionClient
-        :param file_url: The URL of the file to extract data from.
-        :type file_url: str
-        :return: The extracted data as an AnalysisContent object or None.
-        :rtype: AnalysisContent | None
-        """
-        # Analyze document
-        logger.debug(
-            f"Starting data extraction for file URL: {file_url}",
-            extra={"code": "DATA_EXTRACTION_STARTED", "file_url": file_url},
+    def extract_data(self, file_content: bytes) -> AnalysisContent | None:
+        """Analyze bytes only; channel-specific downloads happen before extraction."""
+        poller = self.content_understanding_client.begin_analyze_binary(
+            analyzer_id="prebuilt-layout",
+            binary_input=file_content,
+            content_range=None,
+            content_type="application/octet-stream",
+            processing_location="global",
+            tracing_options={"enabled": False},
         )
-        extract_data_result = await asyncio.create_task(
-            self._extract_data(
-                file_url,
-            )
-        )
-
-        return extract_data_result
-
-    async def _extract_data(
-        self,
-        file_url: str,
-    ) -> AnalysisContent | None:
-        """
-        Extract data from a document at the given URL using specified features.
-
-        :param self: The instance of the FileExtractionClient.
-        :type self: FileExtractionClient
-        :param file_url: The URL of the file to extract data from.
-        :type file_url: str
-        :return: The extracted data as an AnalysisContent object or None.
-        :rtype: AnalysisContent | None
-        """
-        try:
-            # Download file content
-            async with aiohttp.ClientSession() as session:
-                async with session.get(file_url) as response:
-                    file_content = await response.read()
-
-            # Analyze document
-            poller = self.content_understanding_client.begin_analyze_binary(
-                analyzer_id="prebuilt-layout",
-                binary_input=file_content,
-                content_range=None,
-                content_type="application/octet-stream",
-                processing_location="global",
-            )
-
-            # Get result
-            result: AnalysisResult = poller.result()  # Wait for analysis to complete
-            result_content = (
-                result.contents[0]
-                if result.contents and len(result.contents) > 0
-                else None
-            )
-
-            # Debug log the result content
-            logger.debug(
-                f"Data extraction completed for file URL: {file_url}, result: {result_content.as_dict() if result_content else None}"
-            )
-
-        except Exception as e:
-            logger.error(
-                f"Error during document analysis: {e}",
-                extra={"code": "DATA_EXTRACTION_ERROR", "file_url": file_url},
-            )
-            raise e
-
-        return result_content
+        result: AnalysisResult = poller.result()
+        return result.contents[0] if result.contents else None
 
     async def _summarize_tables(
         self,

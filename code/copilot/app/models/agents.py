@@ -12,9 +12,9 @@ class MessageOutput(BaseModel):
 class UserConversationStoreItem(StoreItem):
     def __init__(
         self,
-        conversation_history: list[TResponseInputItem] = [],
+        conversation_history: list[TResponseInputItem] | None = None,
     ):
-        self.conversation_history = conversation_history
+        self.conversation_history = conversation_history or []
 
     def store_item_to_json(self) -> dict:
         return {
@@ -32,12 +32,14 @@ class UserStateStoreItem(StoreItem):
     def __init__(
         self,
         file_uploaded: bool = False,
-        document_extraction_results: DocumentExtractionResults = DocumentExtractionResults(),
-        suggested_actions: dict[str, str] = {},
+        document_extraction_results: DocumentExtractionResults | None = None,
+        suggested_actions: dict[str, str] | None = None,
     ):
         self.file_uploaded = file_uploaded
-        self.document_extraction_results = document_extraction_results
-        self.suggested_actions = suggested_actions
+        self.document_extraction_results = (
+            document_extraction_results or DocumentExtractionResults()
+        )
+        self.suggested_actions = suggested_actions or {}
 
     def store_item_to_json(self) -> dict:
         # Compress document extraction results

@@ -1,10 +1,6 @@
 version = 1
 revision = 3
-requires-python = ">=3.13"
-resolution-markers = [
-    "python_full_version >= '3.14'",
-    "python_full_version < '3.14'",
-]
+requires-python = "==3.13.*"
 
 [[package]]
 name = "aiohappyeyeballs"
@@ -454,6 +450,7 @@ dependencies = [
     { name = "azure-ai-contentunderstanding" },
     { name = "azure-ai-documentintelligence" },
     { name = "azure-ai-evaluation" },
+    { name = "azure-identity" },
     { name = "azure-monitor-opentelemetry" },
     { name = "fastapi", extra = ["standard"] },
     { name = "microsoft-agents-activity" },
@@ -463,9 +460,11 @@ dependencies = [
     { name = "microsoft-agents-hosting-fastapi" },
     { name = "microsoft-agents-storage-cosmos" },
     { name = "openai-agents" },
+    { name = "opentelemetry-instrumentation" },
     { name = "opentelemetry-instrumentation-aiohttp-client" },
     { name = "opentelemetry-instrumentation-openai-agents" },
     { name = "pydantic-settings" },
+    { name = "yarl" },
 ]
 
 [package.dev-dependencies]
@@ -480,6 +479,7 @@ requires-dist = [
     { name = "azure-ai-contentunderstanding", specifier = "==1.1.0" },
     { name = "azure-ai-documentintelligence", specifier = "==1.0.2" },
     { name = "azure-ai-evaluation", specifier = "==1.16.6" },
+    { name = "azure-identity", specifier = "==1.25.3" },
     { name = "azure-monitor-opentelemetry", specifier = "==1.8.6" },
     { name = "fastapi", extras = ["standard"], specifier = "==0.136.1" },
     { name = "microsoft-agents-activity", specifier = "==0.9.0" },
@@ -489,9 +489,11 @@ requires-dist = [
     { name = "microsoft-agents-hosting-fastapi", specifier = "==0.9.0" },
     { name = "microsoft-agents-storage-cosmos", specifier = "==0.9.0" },
     { name = "openai-agents", specifier = "==0.14.8" },
+    { name = "opentelemetry-instrumentation", specifier = "==0.60b0" },
     { name = "opentelemetry-instrumentation-aiohttp-client", specifier = "==0.60b0" },
     { name = "opentelemetry-instrumentation-openai-agents", specifier = "==0.60.0" },
     { name = "pydantic-settings", specifier = "==2.14.0" },
+    { name = "yarl", specifier = "==1.23.0" },
 ]
 
 [package.metadata.requires-dev]

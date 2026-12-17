@@ -1,25 +1,20 @@
 from typing import Tuple
 
-from agents.exceptions import ModelBehaviorError
 from app.agents.document import DocumentAgent
 from app.copilot.common import (
-    filter_attachments_by_type,
     get_html_from_attachment,
+    process_files,
     stream_string_in_chunks,
 )
 from app.copilot.handler_abstract import AbstractHandler
-from app.copilot.scenarios import ScenarioHandler
 from app.core.settings import settings
-from app.files.extraction import FileExtractionClient
+from app.files.downloads import FileDownloadError, download_teams_file
 from app.logs import setup_logging
 from app.models.agents import UserConversationStoreItem, UserStateStoreItem
-from app.models.attachments import (
-    AttachmentContent,
-    DocumentExtractionResult,
-    DocumentExtractionResults,
-)
+from app.models.attachments import AttachmentContent, DocumentExtractionResults
+from microsoft_agents.activity.attachment import Attachment
 from microsoft_agents.hosting.core import TurnContext
-from openai import APIError, BadRequestError
+from pydantic import ValidationError
 
 logger = setup_logging(__name__)
 
@@ -135,191 +130,29 @@ class MSTeamsHandler(AbstractHandler):
         :return: The updated UserStateStoreItem object after processing attachments.
         :rtype: UserStateStoreItem
         """
-        context.streaming_response.queue_informative_update(
-            "Let me review file uploads... "
-        )
 
-        # Filter attachments for document processing
-        logger.info(
-            "Filtering attachments for document processing.",
-            extra={
-                "code": "HANDLE_ATTACHMENTS_FILTERING_STARTED",
-                "channel_id": "msteams",
-            },
-        )
-        supported_attachments, unsupported_attachments = filter_attachments_by_type(
-            attachments=context.activity.attachments or [],
-            supported_content_types=SUPPORTED_CONTENT_TYPES,
-            supported_file_types=SUPPORTED_FILE_TYPES,
-            ignored_content_types=IGNORED_CONTENT_TYPES,
-            validate_file_types=True,
-        )
-
-        # Handle supported documents
-        if len(supported_attachments) > 0:
-            logger.info(
-                f"Supported attachments detected. Count: {len(supported_attachments)}",
-                extra={
-                    "code": "HANDLE_ATTACHMENTS_SUPPORTED_DETECTED",
-                    "channel_id": "msteams",
-                    "num_supported_attachments": len(supported_attachments),
-                },
-            )
-
-            # Initialize variables
-            processed_attachment_names = [
-                document.title
-                for document in user_state_store_item.document_extraction_results.documents
-            ]
-
-            # Create file extraction client
-            file_extraction_client = FileExtractionClient(
-                api_key=settings.AZURE_CONTENT_UNDERSTANDING_API_KEY,
-                endpoint=settings.AZURE_CONTENT_UNDERSTANDING_ENDPOINT,
-                managed_identity_client_id=settings.MANAGED_IDENTITY_CLIENT_ID,
-            )
-
-            # Process each supported attachment
-            for attachment in supported_attachments:
-                logger.info(
-                    f"Processing attachment: {attachment.name}",
-                    extra={
-                        "code": "HANDLE_ATTACHMENTS_PROCESSING_STARTED",
-                        "channel_id": "msteams",
-                        "attachment_name": attachment.name,
-                    },
+        async def download(attachment: Attachment) -> bytes:
+            if attachment.content_type not in SUPPORTED_CONTENT_TYPES:
+                raise FileDownloadError("Unsupported attachment type.")
+            try:
+                content = AttachmentContent.model_validate(attachment.content)
+            except ValidationError:
+                raise FileDownloadError(
+                    "Incomplete Teams file information. Please attach the file again."
+                ) from None
+            if content.file_type.lower() not in SUPPORTED_FILE_TYPES:
+                raise FileDownloadError(
+                    f"Unsupported file type. Supported types: {', '.join(SUPPORTED_FILE_TYPES)}."
                 )
+            return await download_teams_file(content, context.activity.channel_data)
 
-                # Update user about processing of each file
-                await stream_string_in_chunks(
-                    context=context,
-                    text=f"\n\nProcessing file `{attachment.name}` ... ",
-                )
-                await stream_string_in_chunks(
-                    context=context, text="\n(  0%) Loading file ... "
-                )
-
-                # Loading file content
-                attachment_content = AttachmentContent.model_validate(
-                    attachment.content
-                )
-
-                # Extract text from file using FileExtractionClient
-                await stream_string_in_chunks(
-                    context=context, text="\n(  5%) Extracting text from file ... "
-                )
-                extracted_data = await file_extraction_client.extract_data(
-                    file_url=attachment_content.download_url
-                )
-                logger.debug(
-                    f"Extracted Data from file {attachment.name}: {extracted_data}",
-                    extra={
-                        "code": "HANDLE_ATTACHMENTS_EXTRACTION_COMPLETED",
-                        "channel_id": "msteams",
-                        "attachment_name": attachment.name,
-                    },
-                )
-
-                # TODO: Check for harmful content in extracted data which could impact the agent response.
-
-                # Clean extracted data
-                await stream_string_in_chunks(
-                    context=context, text="\n( 80%) Cleaning extracted data ... "
-                )
-                cleaned_data, _ = await file_extraction_client.clean_extracted_data(
-                    data=extracted_data,
-                    keep_paragraphs=False,
-                    keep_tables=False,
-                    keep_figures=False,
-                    keep_hyperlinks=False,
-                    summarize_tables=False,
-                    api_key=settings.AZURE_OPENAI_API_KEY,
-                    endpoint=settings.AZURE_OPENAI_ENDPOINT,
-                    model_name=settings.AZURE_OPENAI_MODEL_SLM_NAME,
-                    instructions=settings.INSTRUCTIONS_TABLE_SUMMARY_AGENT,
-                    reasoning_effort="minimal",
-                )
-                logger.debug(
-                    f"Cleaned Data from file {attachment.name}: {cleaned_data}",
-                    extra={
-                        "code": "HANDLE_ATTACHMENTS_CLEANING_COMPLETED",
-                        "channel_id": "msteams",
-                        "attachment_name": attachment.name,
-                    },
-                )
-
-                # Update user about completion of file processing
-                logger.info(
-                    f"Attachment '{attachment.name}' processed successfully.",
-                    extra={
-                        "code": "HANDLE_ATTACHMENTS_PROCESSING_COMPLETED",
-                        "channel_id": "msteams",
-                        "attachment_name": attachment.name,
-                    },
-                )
-                await stream_string_in_chunks(
-                    context=context, text="\n(100%) File processing completed.\n"
-                )
-
-                # Append the data to the extracted data list
-                user_state_store_item.document_extraction_results.documents.append(
-                    DocumentExtractionResult(
-                        title=attachment.name,
-                        data=cleaned_data,
-                    )
-                )
-                processed_attachment_names.append(f"`{attachment.name}`")
-
-            # Add info about files in context
-            logger.info(
-                f"Updating user about added files to context. Files in context: {processed_attachment_names}",
-                extra={
-                    "code": "HANDLE_ATTACHMENTS_CONTEXT_UPDATE",
-                    "channel_id": "msteams",
-                    "attachment_names": processed_attachment_names,
-                },
-            )
-            await stream_string_in_chunks(
-                context=context,
-                text=f"\n\nNote: The following files are added to the context: {processed_attachment_names}. If you want to reset the context, then please send the following command to the agent: `/restart`. This will remove all files from the context and allow you to start with a fresh context. \n\n",
-            )
-
-            # Send default scenario as carousel
-            await ScenarioHandler(
-                scenario_definitions=settings.SCENARIO_DEFINITIONS
-            ).send(context=context)
-
-            # Update store item
-            user_state_store_item.file_uploaded = True
-        else:
-            logger.info(
-                "No supported attachments detected.",
-                extra={
-                    "code": "HANDLE_ATTACHMENTS_NO_SUPPORTED_DETECTED",
-                    "channel_id": "msteams",
-                },
-            )
-
-        if len(unsupported_attachments) > 0:
-            logger.info(
-                f"Unsupported attachments detected. Count: {len(unsupported_attachments)}",
-                extra={
-                    "code": "HANDLE_ATTACHMENTS_UNSUPPORTED_DETECTED",
-                    "channel_id": "msteams",
-                    "num_unsupported_attachments": len(unsupported_attachments),
-                },
-            )
-
-            # Update user about unprocessed and unsupported attachments
-            unsupported_attachments_names = [
-                attachment.name for attachment in unsupported_attachments
-            ]
-            if len(unsupported_attachments) > 0:
-                await stream_string_in_chunks(
-                    context=context,
-                    text=f"\nNOTE: The following files you uploaded are not supported and have been ignored: {unsupported_attachments_names}. Please upload only supported file types: {', '.join(SUPPORTED_FILE_TYPES)}. \n\n",
-                )
-
+        files = [
+            attachment
+            for attachment in context.activity.attachments or []
+            if attachment.content_type not in IGNORED_CONTENT_TYPES
+        ]
+        if files:
+            await process_files(context, user_state_store_item, files, download)
         return user_state_store_item
 
     @staticmethod
@@ -393,7 +226,6 @@ class MSTeamsHandler(AbstractHandler):
                 extra={
                     "code": "HANDLE_AGENT_RESPONSE_SUGGESTED_ACTION_PROMPT_MATCHED",
                     "channel_id": "msteams",
-                    "suggested_action_prompt": user_prompt,
                 },
             )
         else:
@@ -402,7 +234,6 @@ class MSTeamsHandler(AbstractHandler):
                 extra={
                     "code": "HANDLE_AGENT_RESPONSE_SUGGESTED_ACTION_PROMPT_NOT_MATCHED",
                     "channel_id": "msteams",
-                    "user_prompt": user_prompt,
                 },
             )
 
@@ -429,11 +260,11 @@ class MSTeamsHandler(AbstractHandler):
 
         # Stream agent response
         logger.info(
-            f"Streaming agent response with documents '{file_names_joined}'.",
+            "Streaming agent response with document context.",
             extra={
                 "code": "HANDLE_AGENT_RESPONSE_STREAMING_STARTED",
                 "channel_id": "msteams",
-                "file_names": file_names,
+                "file_count": len(file_names),
             },
         )
         response, conversation_history = await agent.stream_response(
@@ -461,109 +292,3 @@ class MSTeamsHandler(AbstractHandler):
         await stream_string_in_chunks(
             context, "Please upload a PDF file before we proceed. \n\n"
         )
-
-    @staticmethod
-    async def handle_error_response(context: TurnContext, error: Exception) -> None:
-        """
-        Handle error response when an exception occurs.
-
-        :param context: The TurnContext object for the current turn.
-        :type context: TurnContext
-        :param error: The Exception object representing the error that occurred.
-        :type error: Exception
-        :return: None
-        :rtype: None
-        """
-        logger.error(
-            f"Error occurred in conversation: {context.activity.conversation.id}, activity: {context.activity.id}",
-            exc_info=True,
-            extra={
-                "code": "HANDLE_ERROR_RESPONSE",
-                "channel_id": "msteams",
-                "conversation_id": context.activity.conversation.id,
-                "activity_id": context.activity.id,
-            },
-        )
-
-        match error:
-            case APIError() as api_error:
-                # Capture OpenAI APIError specifically
-                logger.error(
-                    f"OpenAI APIError occurred: {api_error}",
-                    exc_info=True,
-                    extra={
-                        "code": "HANDLE_ERROR_OPEN_AI_API",
-                        "channel_id": "msteams",
-                        "conversation_id": context.activity.conversation.id,
-                        "activity_id": context.activity.id,
-                    },
-                )
-
-                if api_error.code == "string_above_max_length":
-                    await stream_string_in_chunks(
-                        context,
-                        "The document is too large for me to process. Please restart the conversation by sending `/restart` to me.",
-                    )
-                else:
-                    await stream_string_in_chunks(
-                        context,
-                        "I'm sorry, but I encountered an issue while trying to process your request. Please try again in a few moments.  If the issue persists, `/restart` the conversation and reupload the document again.",
-                    )
-
-            case BadRequestError() as bad_request_error:
-                # Capture OpenAI BadRequestError specifically
-                logger.error(
-                    f"OpenAI BadRequestError occurred: {bad_request_error}",
-                    exc_info=True,
-                    extra={
-                        "code": "HANDLE_ERROR_OPEN_AI_BAD_REQUEST",
-                        "channel_id": "msteams",
-                        "conversation_id": context.activity.conversation.id,
-                        "activity_id": context.activity.id,
-                    },
-                )
-
-                if bad_request_error.code == "string_above_max_length":
-                    await stream_string_in_chunks(
-                        context,
-                        "The document is too large for me to process. Please restart the conversation by sending `/restart` to me.",
-                    )
-                else:
-                    await stream_string_in_chunks(
-                        context,
-                        "I'm sorry, but I encountered an issue while trying to process your request. Please try again later.  If the issue persists, `/restart` the conversation and reupload the document again.",
-                    )
-
-            case ModelBehaviorError() as model_behavior_error:
-                # Capture ModelBehaviorError specifically
-                logger.error(
-                    f"ModelBehaviorError occurred: {model_behavior_error}",
-                    exc_info=True,
-                    extra={
-                        "code": "HANDLE_ERROR_OPEN_AI_MODEL_BEHAVIOR",
-                        "channel_id": "msteams",
-                        "conversation_id": context.activity.conversation.id,
-                        "activity_id": context.activity.id,
-                    },
-                )
-                await stream_string_in_chunks(
-                    context,
-                    "I'm sorry, but I encountered an issue while trying to process your request. Please resend your question. If the issue persists, `/restart` the conversation and reupload the document again.",
-                )
-            case _:
-                # Capture any other unexpected errors
-                logger.error(
-                    f"An unexpected error occurred: {error}",
-                    exc_info=True,
-                    extra={
-                        "code": "HANDLE_ERROR_UNEXPECTED",
-                        "channel_id": "msteams",
-                        "conversation_id": context.activity.conversation.id,
-                        "activity_id": context.activity.id,
-                    },
-                )
-
-                await stream_string_in_chunks(
-                    context,
-                    "I'm sorry, but something went wrong while processing your request. Please try again later. If the issue persists, `/restart` the conversation and reupload the document again.",
-                )

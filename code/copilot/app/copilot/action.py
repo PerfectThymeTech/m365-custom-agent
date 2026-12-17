@@ -32,16 +32,6 @@ class SuggestedActionHandler:
         :type type: str
         :return: None
         """
-        logger.info(
-            f"Adding suggested action with title: '{title}', prompt: '{prompt}', type: '{type}'",
-            extra={
-                "code": "SUGGESTED_ACTION_ADDED",
-                "title": title,
-                "prompt": prompt,
-                "type": type,
-            },
-        )
-
         # Create CardAction and add to activity
         action = CardAction(
             type=type,

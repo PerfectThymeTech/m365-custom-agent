@@ -53,6 +53,8 @@ def setup_opentelemetry():
         handlers=[stream_handler],
         level=settings.LOGGING_LEVEL,
     )
+    # SDK debug request options can contain complete document prompts.
+    logging.getLogger("openai").setLevel(logging.WARNING)
 
     if settings.APPLICATIONINSIGHTS_AUTHENTICATION_STRING:
         credential = DefaultAzureCredential(
@@ -118,5 +120,9 @@ class OpenTelemetryTranscriptLogger(TranscriptLogger):
             raise TypeError("Activity is required")
 
         self.logger.info(
-            activity.model_dump_json(), extra={"code": "TRANSCRIPT_LOGGER_ACTIVITY"}
+            "Activity processed.",
+            extra={
+                "code": "TRANSCRIPT_LOGGER_ACTIVITY",
+                "activity_type": activity.type,
+            },
         )
