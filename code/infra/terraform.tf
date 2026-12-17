@@ -4,27 +4,27 @@ terraform {
   required_providers {
     azurerm = {
       source  = "hashicorp/azurerm"
-      version = "4.71.0"
+      version = "5.12.0"
     }
     azapi = {
       source  = "azure/azapi"
-      version = "2.9.0"
+      version = "2.13.0"
     }
     time = {
       source  = "hashicorp/time"
-      version = "0.14.0"
+      version = "0.14.2"
     }
     local = {
       source  = "hashicorp/local"
-      version = "2.8.0"
+      version = "2.9.1"
     }
     null = {
       source  = "hashicorp/null"
-      version = "3.2.4"
+      version = "3.3.2"
     }
     archive = {
       source  = "hashicorp/archive"
-      version = "2.7.1"
+      version = "2.8.0"
     }
   }
 
