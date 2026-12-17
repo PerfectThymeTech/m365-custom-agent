@@ -10,6 +10,7 @@ import pytest
 from azure.ai.contentunderstanding.models import DocumentContent
 from azure.core.exceptions import ClientAuthenticationError, HttpResponseError
 from microsoft_agents.activity import Activity
+from microsoft_agents.hosting.core import TurnContext
 from opentelemetry.instrumentation.utils import is_http_instrumentation_enabled
 
 BOT = "11111111-1111-1111-1111-111111111111"
@@ -267,6 +268,37 @@ def test_mixed_files_preserve_prior_state_and_keep_sensitive_data_out_of_logs(
     assert text.count("File not added") == 4 and text.count("100%") == 1
     assert "Added to the context: `good.pdf`." in text
     assert "private" not in text + str([vars(r) for r in caplog.records])
+
+
+@pytest.mark.parametrize(
+    "channel", ["msteams", "msteams:COPILOT", "webchat", "default"]
+)
+def test_members_added_routes_to_upload_welcome(app, channel, monkeypatch, caplog):
+    from app.api.v1.endpoints.messages import copilot_apps
+
+    agent = copilot_apps[channel]
+    activity = Activity.model_validate(
+        {
+            "type": "conversationUpdate",
+            "id": "join",
+            "channelId": channel,
+            "from": {"id": "user"},
+            "conversation": {"id": "chat"},
+            "membersAdded": [{"id": "user"}],
+        }
+    )
+    ctx = TurnContext(Mock(), activity)
+    ctx.send_activity = AsyncMock()
+    sign_in = AsyncMock(return_value=Mock(sign_in_complete=Mock(return_value=True)))
+    monkeypatch.setattr(agent.auth, "_start_or_continue_sign_in", sign_in)
+
+    asyncio.run(agent.on_turn(ctx))
+
+    assert any(getattr(record, "code", None) == "ON_TURN" for record in caplog.records)
+    assert sign_in.await_args.args[-1] == "GRAPH"
+    ctx.send_activity.assert_awaited_once()
+    expected = "unsupported channel" if channel == "default" else "upload a single PDF"
+    assert expected in ctx.send_activity.await_args.args[0]
 
 
 def test_failed_turn_does_not_answer_from_previous_files(app, io, monkeypatch):
