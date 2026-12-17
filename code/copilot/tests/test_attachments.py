@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import aiohttp
 import pytest
+from app.copilot.activity_shape import activity_shape
 from azure.ai.contentunderstanding.models import DocumentContent
 from azure.core.exceptions import ClientAuthenticationError, HttpResponseError
 from microsoft_agents.activity import Activity
@@ -127,6 +128,111 @@ def download(app, link=LINK, channel_tenant=HOME, **fields):
 
 def messages(io):
     return "".join(call.args[1] for call in io.stream.await_args_list)
+
+
+@pytest.mark.parametrize(
+    "channel,kind,expected",
+    [
+        ("msteams:COPILOT", "message", 1),
+        ("msteams:COPILOT", "invoke", 0),
+        ("msteams", "message", 0),
+        ("webchat", "message", 0),
+    ],
+)
+def test_incoming_shape_before_sdk(app, monkeypatch, caplog, channel, kind, expected):
+    from app.api.v1.endpoints import messages as endpoint
+
+    payload = {
+        "channelId": channel,
+        "type": kind,
+        "id": "private-id",
+        "text": "private prompt",
+        "attachments": [file("private.pdf"), {"contentType": "private/type"}],
+        "entities": [{"type": "mention"}, {"type": "private-entity"}],
+        "channelData": {"private-key": {"fileReference": {"id": "private-id"}}},
+    }
+    request = SimpleNamespace(json=AsyncMock(return_value=payload))
+
+    async def process(**kwargs):
+        assert kwargs["request"] is request
+        assert kwargs["agent_application"] is endpoint.copilot_apps[channel]
+        records = [
+            r
+            for r in caplog.records
+            if getattr(r, "code", "") == "COPILOT_MESSAGE_SHAPE"
+        ]
+        assert len(records) == expected
+        if records:
+            record = records[0]
+            assert record.levelno == logging.INFO
+            assert record.attachment_count == 2
+            assert record.attachment_types == payload["attachments"][0]["contentType"]
+            assert record.attachment_unknown_types == 1
+            assert record.attachment_file_keys == "downloadUrl,fileType,uniqueId"
+            assert record.entity_types == "mention"
+            assert record.entity_unknown_types == 1
+            assert record.channel_file_keys == "fileReference"
+            assert "private" not in str(vars(record))
+            assert HOST not in str(vars(record))
+        return "processed"
+
+    monkeypatch.setattr(endpoint, "start_agent_process", process)
+    assert asyncio.run(endpoint.post_message(request, Mock())) == "processed"
+    request.json.assert_awaited_once()
+
+
+def test_shape_finds_references_without_attachments_and_hides_dynamic_keys():
+    shape = activity_shape(
+        {
+            "private.pdf": {"value": [{"fileId": "private-id"}]},
+            "entities": [
+                {"type": "clientInfo", "private": [{"driveItem": {"id": "private"}}]}
+            ],
+            "channelData": {"context": {"private": {"files": [{"contentUrl": LINK}]}}},
+        }
+    )
+    assert shape["attachment_count"] == 0
+    assert shape["activity_keys"] == "channelData,entities"
+    assert shape["activity_file_keys"] == "fileId"
+    assert shape["entity_keys"] == "driveItem,id,type"
+    assert shape["entity_file_keys"] == "driveItem"
+    assert shape["channel_file_keys"] == "contentUrl,files"
+    for prefix in ("activity", "entity", "channel"):
+        assert shape[f"{prefix}_unknown_keys"] == 1
+    assert "private" not in str(shape)
+    assert not shape["shape_truncated"]
+
+
+def test_shape_distinguishes_absent_and_malformed_collections():
+    empty = activity_shape({})
+    assert empty["attachment_count"] == empty["entity_count"] == 0
+    malformed = activity_shape(
+        {"attachments": None, "entities": {}, "channelData": "unexpected"}
+    )
+    assert malformed["attachment_count"] == malformed["entity_count"] == -1
+    assert not malformed["channel_is_object"]
+    mixed = activity_shape(
+        {"attachments": [None, {"contentType": []}], "entities": [1, {"type": {}}]}
+    )
+    assert mixed["attachment_unknown_types"] == mixed["entity_unknown_types"] == 2
+
+
+def test_shape_bounds_inspection_without_losing_counts_or_other_sections():
+    nested = {"fileId": "private"}
+    for _ in range(1000):
+        nested = {"context": nested}
+    shape = activity_shape(
+        {
+            "attachments": [None] * 10000,
+            "entities": [nested],
+            "channelData": {"fileReference": {}},
+        }
+    )
+    assert shape["shape_truncated"]
+    assert shape["attachment_count"] == 10000
+    assert shape["attachment_unknown_types"] == 32
+    assert not shape["entity_file_keys"]
+    assert shape["channel_file_keys"] == "fileReference"
 
 
 def test_bearer_preserves_signed_target_and_prefers_file_tenant(app, io, caplog):

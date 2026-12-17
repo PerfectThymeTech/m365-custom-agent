@@ -80,6 +80,28 @@ Open Microsoft 365 Copilot in Teams or at [m365.cloud.microsoft](https://m365.cl
 
 This checks chat routing, not file support. Copilot and Teams share a handler that expects `application/vnd.microsoft.teams.file.download.info` attachments. The `copilot` scope does not guarantee that Copilot sends files in this format.
 
+In Copilot Web, send a plain message, then repeat it with a non-sensitive PDF attached. Wait for both replies and telemetry ingestion. In Dev Application Insights, compare the incoming JSON with the SDK span for each turn, without displaying message data or identifiers:
+
+```kusto
+traces
+| where timestamp > ago(30m) and customDimensions.code == "COPILOT_MESSAGE_SHAPE"
+| project timestamp, operation_Id, d=customDimensions
+| join kind=leftouter (
+    dependencies
+    | where timestamp > ago(30m) and name == "agents.app.download_files"
+    | project operation_Id, sdk=toint(customDimensions["activity.attachments.count"])
+) on operation_Id
+| project timestamp, incoming=toint(d.attachment_count), sdk, d.attachment_types,
+    d.entity_count, d.entity_types, d.activity_keys, d.attachment_keys, d.entity_keys,
+    d.channel_is_object, d.channel_keys,
+    d.activity_file_keys, d.attachment_file_keys, d.entity_file_keys, d.channel_file_keys,
+    d.attachment_unknown_types, d.entity_unknown_types, d.activity_unknown_keys,
+    d.attachment_unknown_keys, d.entity_unknown_keys, d.channel_unknown_keys, d.shape_truncated
+| order by timestamp asc
+```
+
+Zero incoming attachments means none arrived in the array; a positive incoming count but zero in the SDK suggests loss during processing. A blank SDK count means no matching measurement, not zero. Counts of `-1` indicate malformed arrays. Compare `*_file_keys` for alternate reference metadata (key presence only, not proof of a usable file). Only allowlisted names and types appear; unknowns are counted. If `shape_truncated` is true, sampled details may be incomplete, but array lengths are exact.
+
 ### Teams personal chat
 
 Send a non-sensitive PDF in a personal chat with the bot and ask about its contents. In Application Insights, inspect successful downloads without collecting file URLs, authorization headers or document contents:
