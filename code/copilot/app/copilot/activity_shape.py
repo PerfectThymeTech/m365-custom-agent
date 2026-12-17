@@ -1,6 +1,9 @@
 """Bounded schema-only diagnostics for the JSON received before SDK processing."""
 
+from datetime import UTC, datetime
 from itertools import islice
+
+from microsoft_agents.activity import EntityTypes
 
 _CONTENT_TYPES = {
     "application/vnd.microsoft.teams.file.download.info",
@@ -14,6 +17,7 @@ _CONTENT_TYPES = {
     "text/plain",
 }
 _ENTITY_TYPES = {
+    EntityTypes.PRODUCT_INFO.value,
     "clientInfo",
     "mention",
     "copilotInfo",
@@ -42,11 +46,46 @@ _MAX_NODES = 256
 _MAX_DEPTH = 6
 
 
+def _is_product_info(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and len(value) <= 80
+        and value.lower() == EntityTypes.PRODUCT_INFO.value.lower()
+    )
+
+
+def _copilot_source(entities: object) -> str:
+    # Activity._validate_channel_id uses the first matching entity, not channelData.
+    if isinstance(entities, list):
+        for entity in islice(entities, _MAX_ITEMS):
+            if isinstance(entity, dict) and _is_product_info(entity.get("type")):
+                product = entity.get("id")
+                if isinstance(product, str) and len(product) <= 80:
+                    if product.strip() == "COPILOT":
+                        return "productInfo"
+                return "other_product"
+    return "not_detected"
+
+
+def _activity_age_ms(timestamp: object) -> int | None:
+    if not isinstance(timestamp, str) or len(timestamp) > 64:
+        return None
+    try:
+        sent = datetime.fromisoformat(timestamp)
+    except ValueError:
+        return None
+    if sent.tzinfo is None:
+        return None
+    return round((datetime.now(UTC) - sent).total_seconds() * 1000)
+
+
 def _types(items: list[object], field: str, allowed: set[str]) -> tuple[str, int]:
     known: set[str] = set()
     unknown = 0
     for item in islice(items, _MAX_ITEMS):
         value = item.get(field) if isinstance(item, dict) else None
+        if field == "type" and _is_product_info(value):
+            value = EntityTypes.PRODUCT_INFO.value
         if isinstance(value, str) and len(value) <= 80 and value in allowed:
             known.add(value)
         else:
@@ -96,6 +135,15 @@ def activity_shape(payload: dict[str, object]) -> dict[str, str | int | bool]:
     result: dict[str, str | int | bool] = {
         "channel_is_object": isinstance(payload.get("channelData"), dict)
     }
+    if payload.get("channelId") == "msteams:COPILOT":
+        result["raw_channel"] = "msteams:COPILOT"
+        result["copilot_source"] = "explicit"
+    elif payload.get("channelId") == "msteams":
+        result["raw_channel"] = "msteams"
+        result["copilot_source"] = _copilot_source(payload.get("entities"))
+    age = _activity_age_ms(payload.get("timestamp"))
+    if age is not None:
+        result["activity_age_ms"] = age
     truncated = False
     for prefix, field, kind, allowed in (
         ("attachment", "attachments", "contentType", _CONTENT_TYPES),

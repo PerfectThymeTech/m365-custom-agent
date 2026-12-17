@@ -32,9 +32,12 @@ async def post_message(request: Request, background_tasks: BackgroundTasks) -> A
     # Get properties from payload
     activity_id = payload.get("id", id(request))
     channel_id = payload.get("channelId")
-    if channel_id == "msteams:COPILOT" and payload.get("type") == "message":
+    if (
+        channel_id in ("msteams", "msteams:COPILOT")
+        and payload.get("type") == "message"
+    ):
         logger.info(
-            "Incoming Copilot message shape.",
+            "Incoming Teams or Copilot message shape.",
             extra={"code": "COPILOT_MESSAGE_SHAPE", **activity_shape(payload)},
         )
 

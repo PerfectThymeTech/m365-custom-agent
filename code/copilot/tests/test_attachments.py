@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import os
+from copy import deepcopy
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
@@ -135,7 +136,8 @@ def messages(io):
     [
         ("msteams:COPILOT", "message", 1),
         ("msteams:COPILOT", "invoke", 0),
-        ("msteams", "message", 0),
+        ("msteams", "message", 1),
+        ("msteams", "invoke", 0),
         ("webchat", "message", 0),
     ],
 )
@@ -165,6 +167,10 @@ def test_incoming_shape_before_sdk(app, monkeypatch, caplog, channel, kind, expe
         if records:
             record = records[0]
             assert record.levelno == logging.INFO
+            assert record.raw_channel == channel
+            assert record.copilot_source == (
+                "explicit" if channel == "msteams:COPILOT" else "not_detected"
+            )
             assert record.attachment_count == 2
             assert record.attachment_types == payload["attachments"][0]["contentType"]
             assert record.attachment_unknown_types == 1
@@ -179,6 +185,69 @@ def test_incoming_shape_before_sdk(app, monkeypatch, caplog, channel, kind, expe
     monkeypatch.setattr(endpoint, "start_agent_process", process)
     assert asyncio.run(endpoint.post_message(request, Mock())) == "processed"
     request.json.assert_awaited_once()
+
+
+@pytest.mark.parametrize("entity_type", ["ProductInfo", "productInfo"])
+def test_raw_teams_copilot_shape_precedes_sdk_normalization(
+    app, monkeypatch, caplog, entity_type
+):
+    from app.api.v1.endpoints import messages as endpoint
+
+    payload = {
+        "type": "message",
+        "channelId": "msteams",
+        "id": "private-id",
+        "timestamp": "2026-12-17T15:00:00.125+01:00",
+        "from": {"id": "private-user"},
+        "conversation": {"id": "private-chat"},
+        "text": "private prompt",
+        "entities": [{"type": "clientInfo"}, {"type": entity_type, "id": "COPILOT"}],
+        "channelData": {"tenant": {"id": "private-tenant"}},
+    }
+    original = deepcopy(payload)
+    request = SimpleNamespace(json=AsyncMock(return_value=payload))
+
+    async def process(**kwargs):
+        assert kwargs["request"] is request
+        assert kwargs["agent_application"] is endpoint.copilot_apps["msteams"]
+        assert payload == original
+        (record,) = [
+            r
+            for r in caplog.records
+            if getattr(r, "code", "") == "COPILOT_MESSAGE_SHAPE"
+        ]
+        assert record.raw_channel == "msteams"
+        assert record.copilot_source == "productInfo"
+        assert record.entity_types == "ProductInfo,clientInfo"
+        assert record.attachment_count == 0
+        assert record.activity_age_ms == 4875
+        assert "private" not in str(vars(record))
+        assert payload["timestamp"] not in str(vars(record))
+        activity = Activity.model_validate(payload)
+        assert activity.channel_id == "msteams:COPILOT"
+
+    monkeypatch.setattr(endpoint, "start_agent_process", process)
+    with patch("app.copilot.activity_shape.datetime", wraps=datetime) as clock:
+        clock.now.return_value = datetime(2026, 12, 17, 14, 0, 5, tzinfo=UTC)
+        asyncio.run(endpoint.post_message(request, Mock()))
+    assert payload == original
+
+
+@pytest.mark.parametrize("timestamp", [None, [], "private", "2026-12-17T14:00:00"])
+def test_unknown_first_product_and_invalid_timestamps_are_not_logged(timestamp):
+    shape = activity_shape(
+        {
+            "channelId": "msteams",
+            "timestamp": timestamp,
+            "entities": [
+                {"type": "productInfo", "id": "private-product"},
+                {"type": "ProductInfo", "id": "COPILOT"},
+            ],
+        }
+    )
+    assert shape["copilot_source"] == "other_product"
+    assert "activity_age_ms" not in shape
+    assert "private" not in str(shape)
 
 
 def test_shape_finds_references_without_attachments_and_hides_dynamic_keys():
