@@ -41,7 +41,7 @@ def app():
     ):
         from app.copilot import common, handler_msteams, handler_webchat
         from app.files import downloads
-        from app.models.agents import UserStateStoreItem
+        from app.models.agents import UserConversationStoreItem, UserStateStoreItem
         from app.models.attachments import AttachmentContent
 
         yield SimpleNamespace(
@@ -50,6 +50,7 @@ def app():
             teams=handler_msteams.MSTeamsHandler,
             webchat=handler_webchat.WebchatHandler,
             state=UserStateStoreItem,
+            conversation=UserConversationStoreItem,
             content=AttachmentContent,
         )
 
@@ -275,19 +276,75 @@ def test_failed_turn_does_not_answer_from_previous_files(app, io, monkeypatch):
     asyncio.run(app.teams.handle_attachments(context(file()), state))
     state.suggested_actions = {"old": "old prompt"}
     before = state.store_item_to_json()
-    turn = Mock(get_value=Mock(return_value=state))
+    history = app.conversation([{"role": "user", "content": "previous"}])
+    turn = Mock(get_value=Mock(side_effect=[state, history]))
     ctx = context(file("failed.pdf"))
     io.get.side_effect = aiohttp.ClientConnectionError(LINK)
     agent = AsyncMock()
     monkeypatch.setattr(app.teams, "handle_agent_response", agent)
     scenario = Mock()
-    monkeypatch.setattr(activities_msteams, "ScenarioHandler", scenario)
+    monkeypatch.setattr(app.common, "ScenarioHandler", scenario)
     asyncio.run(activities_msteams.on_message(ctx, turn))
     ctx.streaming_response.end_stream.assert_awaited_once()
     agent.assert_not_awaited()
     scenario.assert_not_called()
+    turn.set_value.assert_not_called()
+    assert history.conversation_history == [{"role": "user", "content": "previous"}]
     assert state.store_item_to_json() == before
     assert "Download failed" in messages(io) and LINK not in messages(io)
+
+
+def test_mixed_upload_uses_session_without_saving_document_messages(
+    app, io, monkeypatch
+):
+    from agents.usage import Usage
+    from app.agents import root
+    from app.copilot import activities_msteams
+
+    state = app.state()
+    previous = {"role": "user", "content": "previous"}
+    history = app.conversation([previous])
+    turn = Mock(get_value=Mock(side_effect=[state, history]))
+    ctx = context(file("good.pdf"), file("foreign.pdf", tenantId=OTHER))
+    ctx.activity.text = "summarize"
+    scenario = AsyncMock()
+    monkeypatch.setattr(app.common.ScenarioHandler, "send", scenario)
+    monkeypatch.setitem(root.BACKGROUND_TASKS_DICT, ctx.activity.id, Mock())
+    monkeypatch.setattr(
+        activities_msteams,
+        "get_suggested_actions_from_agent",
+        AsyncMock(return_value=SimpleNamespace(suggested_actions=[])),
+    )
+
+    def run_streamed(*, input, session, run_config, **kwargs):
+        assert not run_config.trace_include_sensitive_data
+        assert [item["role"] for item in input] == ["developer", "user"]
+        assert (
+            "good.pdf" in input[0]["content"] and "private-text" in input[0]["content"]
+        )
+
+        async def events():
+            assert await session.get_items() == [previous]
+            await session.add_items(input)
+            yield SimpleNamespace(type="completed")
+
+        return SimpleNamespace(
+            stream_events=events, context_wrapper=SimpleNamespace(usage=Usage())
+        )
+
+    monkeypatch.setattr(root.Runner, "run_streamed", staticmethod(run_streamed))
+    asyncio.run(activities_msteams.on_message(ctx, turn))
+    scenario.assert_awaited_once_with(context=ctx)
+    assert history.conversation_history == [
+        previous,
+        {"role": "user", "content": "summarize"},
+    ]
+    turn.set_value.assert_any_call(
+        path="ConversationState.user_conversation_store_item", value=history
+    )
+    turn.set_value.assert_any_call(
+        path="ConversationState.user_state_store_item", value=state
+    )
 
 
 def test_webchat_never_uses_teams_credentials(app, io):

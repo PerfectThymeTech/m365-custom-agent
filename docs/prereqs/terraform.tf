@@ -12,7 +12,7 @@ terraform {
     }
     azuread = {
       source  = "hashicorp/azuread"
-      version = "3.8.0"
+      version = "3.10.0"
     }
     time = {
       source  = "hashicorp/time"
@@ -24,7 +24,7 @@ terraform {
     }
     local = {
       source  = "hashicorp/local"
-      version = "2.9.0"
+      version = "2.9.1"
     }
   }
 }

@@ -2,6 +2,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 
 from app.agents.actions import SuggestedActionsAgent
+from app.copilot.scenarios import ScenarioHandler
 from app.core.settings import settings
 from app.files.downloads import FileDownloadError
 from app.files.extraction import FileExtractionClient
@@ -39,6 +40,9 @@ async def process_files(
     download: Callable[[Attachment], Awaitable[bytes]],
 ) -> None:
     """Only add a file to the conversation after download and analysis succeed."""
+    context.streaming_response.queue_informative_update(
+        "Let me review file uploads... "
+    )
     client = FileExtractionClient(
         api_key=settings.AZURE_CONTENT_UNDERSTANDING_API_KEY,
         endpoint=settings.AZURE_CONTENT_UNDERSTANDING_ENDPOINT,
@@ -89,6 +93,9 @@ async def process_files(
             context,
             f"\n\nAdded to the context: {', '.join(added)}. Send `/restart` to remove all files.\n\n",
         )
+        await ScenarioHandler(scenario_definitions=settings.SCENARIO_DEFINITIONS).send(
+            context=context
+        )
 
 
 def get_html_from_attachment(attachments: list[Attachment]) -> str:
@@ -117,10 +124,12 @@ async def get_suggested_actions_from_agent(
     """
     Get suggested actions from the SuggestedActionsAgent.
 
-    :param input: The input string to be sent to the agent.
-    :type input: str
-    :param last_response_id: The last response ID from the agent, if any.
-    :type last_response_id: str | None
+    :param user_input: The input string to be sent to the agent.
+    :type user_input: str
+    :param agent_response: The response string from the agent.
+    :type agent_response: str
+    :param agent_instructions: The instructions string for the agent.
+    :type agent_instructions: str
     :return: A list of suggested actions.
     :rtype: list[str]
     """

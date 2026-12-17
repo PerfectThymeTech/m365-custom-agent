@@ -6,7 +6,7 @@ from app.copilot.handler_abstract import AbstractHandler
 from app.core.settings import settings
 from app.files.downloads import FileDownloadError, download_webchat_file
 from app.logs import setup_logging
-from app.models.agents import UserStateStoreItem
+from app.models.agents import UserConversationStoreItem, UserStateStoreItem
 from app.models.attachments import DocumentExtractionResults
 from microsoft_agents.activity.attachment import Attachment
 from microsoft_agents.hosting.core import TurnContext
@@ -45,7 +45,9 @@ class WebchatHandler(AbstractHandler):
 
     @staticmethod
     async def handle_commands(
-        context: TurnContext, user_state_store_item: UserStateStoreItem
+        context: TurnContext,
+        user_state_store_item: UserStateStoreItem,
+        user_conversation_store_item: UserConversationStoreItem,
     ):
         """
         Handle default commands.
@@ -83,8 +85,8 @@ class WebchatHandler(AbstractHandler):
                 user_state_store_item.document_extraction_results = (
                     DocumentExtractionResults()
                 )
-                user_state_store_item.last_response_id = None
                 user_state_store_item.suggested_actions = {}
+                user_conversation_store_item.conversation_history = []
 
                 # Update user that we have
                 await stream_string_in_chunks(
@@ -106,7 +108,7 @@ class WebchatHandler(AbstractHandler):
                 # Update command variable
                 command = False
 
-        return (user_state_store_item, command)
+        return (user_state_store_item, user_conversation_store_item, command)
 
     @staticmethod
     async def handle_attachments(
@@ -137,8 +139,10 @@ class WebchatHandler(AbstractHandler):
 
     @staticmethod
     async def handle_agent_response(
-        context: TurnContext, user_state_store_item: UserStateStoreItem
-    ) -> Tuple[UserStateStoreItem, str]:
+        context: TurnContext,
+        user_state_store_item: UserStateStoreItem,
+        user_conversation_store_item: UserConversationStoreItem,
+    ) -> Tuple[UserStateStoreItem, UserConversationStoreItem, str]:
         """
         Handle agent response based on user prompt and previous state.
 
@@ -146,8 +150,10 @@ class WebchatHandler(AbstractHandler):
         :type context: TurnContext
         :param user_state_store_item: The UserStateStoreItem object for the current user.
         :type user_state_store_item: UserStateStoreItem
+        :param user_conversation_store_item: The UserConversationStoreItem object for the current user's conversation history.
+        :type user_conversation_store_item: UserConversationStoreItem
         :return: The updated UserStateStoreItem object after processing the agent response and the string response.
-        :rtype: Tuple[UserStateStoreItem, string]
+        :rtype: Tuple[UserStateStoreItem, UserConversationStoreItem, str]
         """
         # Send informative update to user
         context.streaming_response.queue_informative_update(
@@ -155,12 +161,17 @@ class WebchatHandler(AbstractHandler):
         )
 
         # Define instructions before creating the agent
+        file_names = [
+            document.title
+            for document in user_state_store_item.document_extraction_results.documents
+        ]
+        file_names_joined = ", ".join(file_names)
         instructions = (
             settings.INSTRUCTIONS_DOCUMENT_AGENT
-            + "\n\n"
-            + user_state_store_item.document_extraction_results.model_dump_json(
-                indent=None
-            )
+            + "\n\n### Files in context\n"
+            + "["
+            + file_names_joined
+            + "]"
         )
 
         # Create agent
@@ -168,7 +179,7 @@ class WebchatHandler(AbstractHandler):
             api_key=settings.AZURE_OPENAI_API_KEY,
             endpoint=settings.AZURE_OPENAI_ENDPOINT,
             model_name=settings.AZURE_OPENAI_MODEL_NAME,
-            agent_name="Document Reasoning Agent",
+            agent_name="Document Agent",
             instructions=instructions,
             managed_identity_client_id=settings.MANAGED_IDENTITY_CLIENT_ID,
             reasoning_effort="none",
@@ -226,23 +237,24 @@ class WebchatHandler(AbstractHandler):
 
         # Stream agent response
         logger.info(
-            f"Streaming agent response with previous response id '{user_state_store_item.last_response_id}'.",
+            "Streaming agent response with document context.",
             extra={
                 "code": "HANDLE_AGENT_RESPONSE_STREAMING_STARTED",
                 "channel_id": "webchat",
-                "last_response_id": user_state_store_item.last_response_id,
+                "file_count": len(file_names),
             },
         )
-        last_response_id, response = await agent.stream_response(
+        response, conversation_history = await agent.stream_response(
             input=user_prompt,
-            last_response_id=user_state_store_item.last_response_id,
+            conversation_history=user_conversation_store_item.conversation_history,
+            document_extraction_results=user_state_store_item.document_extraction_results,
             context=context,
         )
 
         # Update store item
-        user_state_store_item.last_response_id = last_response_id
+        user_conversation_store_item.conversation_history = conversation_history
 
-        return user_state_store_item, response
+        return (user_state_store_item, user_conversation_store_item, response)
 
     @staticmethod
     async def handle_default_response(context: TurnContext) -> None:
