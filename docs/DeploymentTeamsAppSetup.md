@@ -1,6 +1,6 @@
-# Deployment of Teams App
+# Deploy the app to Teams and Microsoft 365 Copilot
 
-This document outlines how to use the Agent through the Microsoft Teams channel.
+The same app package makes the agent available in Teams personal chats and [Microsoft 365 Copilot](https://learn.microsoft.com/en-us/microsoftteams/platform/m365-apps/enable-agent-app-copilot).
 
 ## Prerequisites
 
@@ -11,7 +11,7 @@ Before proceeding with the deployment, ensure that you have completed the steps 
 
 ## File download identity
 
-This bot receives documents in **personal chats** only. The Microsoft 365 Agents SDK handles the activity; the app [downloads the file directly](https://learn.microsoft.com/en-us/microsoftteams/platform/bots/how-to/bots-filesv4#update-an-existing-bot-to-authenticate-file-requests). It does not upload files to Teams.
+Use **Teams personal chats** for document uploads. The Microsoft 365 Agents SDK handles the activity; the app [downloads the file directly](https://learn.microsoft.com/en-us/microsoftteams/platform/bots/how-to/bots-filesv4#update-an-existing-bot-to-authenticate-file-requests). It does not upload files to Teams.
 
 Terraform assigns the same user-assigned managed identity to Azure Bot and App Service. Verify that `AUTH_TYPE=UserManagedIdentity`, `CLIENT_ID` is the Azure Bot Microsoft App ID (`bots[0].botId`), and `TENANT_ID` is the identity's home tenant. The reference deployment also sets `MANAGED_IDENTITY_CLIENT_ID` to that identity for other Azure services. The file token uses **`CLIENT_ID`**, not the SSO registration, a user token, Microsoft Graph or the Bot Framework scope.
 
@@ -32,15 +32,15 @@ A local `ClientSecret` setup or developer login cannot authenticate these downlo
     | Property                                 | Description |
     |------------------------------------------|-------------|
     | `id`                                     | Use the Microsoft App ID from Azure Bot -> Settings -> Configuration for a new deployment. Keep the installed app ID for upgrades. |
-    | `copilotAgents.customEngineAgents[0].id` | Use the Azure Bot Microsoft App ID. |
-    | `bots[0].botId`                          | Use the Azure Bot Microsoft App ID. Keep `scopes: ["personal"]` and `supportsFiles: true`. |
+    | `copilotAgents.customEngineAgents[0].id` | Match `bots[0].botId` and keep `type: "bot"`. |
+    | `bots[0].botId`                          | Use the Azure Bot Microsoft App ID. Keep `scopes: ["personal", "copilot"]` and `supportsFiles: true`. |
     | `webApplicationInfo`                     | Keep the separate SSO app's client ID and Application ID URI. Do not replace them with the managed identity. |
-    | `validDomains`                           | Replace with the domain of your web app which you can find in the Azure Portal by opening your `Azure Bot` -> `Settings` -> `Configuration` -> `Messaging endpoint`. The value must have the following format: `https://<your-webapp-name>.azurewebsites.net/api/v1/messages/message`. |
+    | `validDomains`                           | Replace the entire first entry with the hostname from the Azure Bot messaging endpoint, for example `myagent.azurewebsites.net`. Keep `token.botframework.com` for SSO. |
 
-3. **Choose the manifest version before packaging**:
+3. **Choose the app version before packaging**:
 
-    - **Before January 15, 2027:** Use the default `2.0.0` manifest without the new permission. Teams rejects packages declaring it before this date. The authenticated download code can be deployed separately now.
-    - **From January 15, 2027:** Merge the following top-level properties into your configured `manifest.json`. Increase **`version`** from `2.0.0` to `2.1.0` (or a higher version than the installed one). Leave `manifestVersion` at `1.22` and preserve the existing `permissions` and `webApplicationInfo` properties:
+    - **Before January 15, 2027:** Use `2.0.1` for Copilot without the new file permission. Teams rejects packages declaring it before this date. For upgrades, ensure `version` is higher than the installed version.
+    - **From January 15, 2027:** Merge the following top-level properties into your configured `manifest.json`. Increase **`version`** from `2.0.1` to `2.1.0` (or a higher version than the installed one). Leave `manifestVersion` at `1.22` and preserve both bot scopes, `permissions` and `webApplicationInfo`:
 
     ```json
     {
@@ -66,11 +66,23 @@ A local `ClientSecret` setup or developer login cannot authenticate these downlo
     zip teams-app.zip manifest.json color.png outline.png
     ```
 
-5. **Install or upgrade**: Upload `teams-app.zip` through Teams **Apps > Upload a custom app** or publish the upgrade through your organization's app catalog. Install it for personal use. Existing installations must receive the updated package; a server deployment alone does not grant RSC. Have users or administrators approve the new permission when prompted. Complete distribution and consent for all installations **before March 1, 2027**.
+5. **Install or upgrade**: Upload `teams-app.zip` through Teams **Apps > Upload a custom app** or publish it through your organization's app catalog. Install it for personal use. For existing installations, update or reinstall the app with the new package. Deploying the server alone does not enable Copilot or grant RSC.
+
+    For the January file permission upgrade, have users or administrators approve the new permission when prompted. Complete distribution and consent for all installations **before March 1, 2027**.
 
 ## Verify the rollout
 
-Send a non-sensitive PDF in a personal chat and ask about its contents. Check both a new installation and an upgrade. In Application Insights, inspect successful downloads without collecting file URLs, authorization headers or document contents:
+Check both a new installation and an upgrade.
+
+### Microsoft 365 Copilot
+
+Open Microsoft 365 Copilot in Teams or at [m365.cloud.microsoft](https://m365.cloud.microsoft/). Select the agent by its app name, sign in if prompted and send `/restart` in a new conversation. Confirm the agent replies that the conversation has been reset.
+
+This checks chat routing, not file support. Copilot and Teams share a handler that expects `application/vnd.microsoft.teams.file.download.info` attachments. The `copilot` scope does not guarantee that Copilot sends files in this format.
+
+### Teams personal chat
+
+Send a non-sensitive PDF in a personal chat with the bot and ask about its contents. In Application Insights, inspect successful downloads without collecting file URLs, authorization headers or document contents:
 
 ```kusto
 traces
