@@ -27,7 +27,12 @@ A local `ClientSecret` setup or developer login cannot authenticate these downlo
     cd ./code/teams
     ```
 
-2. **Update the manifest.json**: Open the `manifest.json` file and update the following fields to match your deployment:
+2. **Choose the manifest before configuring the package**:
+
+    - **Before January 15, 2027:** Use the [2.0.1 manifest](https://github.com/PerfectThymeTech/m365-custom-agent/blob/237ee1c20a423144b7ce7bd38537cf34968e922e/code/teams/manifest.json) for Teams and Copilot without the new file permission. Do not publish `2.1.0` early. Teams rejects packages that declare the permission before this date.
+    - **Starting January 15, 2027:** Use the checked-in `2.1.0` manifest. It already declares `File.ReadSelected.User` as an `Application` permission under `authorization.permissions.resourceSpecific`. This resource-specific consent (RSC) lets the bot read only files shared with it. No write permission is needed.
+
+3. **Configure `manifest.json`**: Keep `manifestVersion` at `1.22`. For upgrades, ensure `version` is higher than the installed app version. Update the following fields to match your deployment:
 
     | Property                                 | Description |
     |------------------------------------------|-------------|
@@ -37,29 +42,6 @@ A local `ClientSecret` setup or developer login cannot authenticate these downlo
     | `webApplicationInfo`                     | Keep the separate SSO app's client ID and Application ID URI. Do not replace them with the managed identity. |
     | `validDomains`                           | Replace the entire first entry with the hostname from the Azure Bot messaging endpoint, for example `myagent.azurewebsites.net`. Keep `token.botframework.com` for SSO. |
 
-3. **Choose the app version before packaging**:
-
-    - **Before January 15, 2027:** Use `2.0.1` for Copilot without the new file permission. Teams rejects packages declaring it before this date. For upgrades, ensure `version` is higher than the installed version.
-    - **From January 15, 2027:** Merge the following top-level properties into your configured `manifest.json`. Increase **`version`** from `2.0.1` to `2.1.0` (or a higher version than the installed one). Leave `manifestVersion` at `1.22` and preserve both bot scopes, `permissions` and `webApplicationInfo`:
-
-    ```json
-    {
-      "version": "2.1.0",
-      "authorization": {
-        "permissions": {
-          "resourceSpecific": [
-            {
-              "name": "File.ReadSelected.User",
-              "type": "Application"
-            }
-          ]
-        }
-      }
-    }
-    ```
-
-    Use only this read-only resource-specific consent (RSC) permission. It applies to files shared with the bot, not all user files. Do not request write access.
-
 4. **Package the Teams App**: Create a fresh ZIP with exactly the following files at the root:
 
     ```bash
@@ -68,7 +50,7 @@ A local `ClientSecret` setup or developer login cannot authenticate these downlo
 
 5. **Install or upgrade**: Upload `teams-app.zip` through Teams **Apps > Upload a custom app** or publish it through your organization's app catalog. Install it for personal use. For existing installations, update or reinstall the app with the new package. Deploying the server alone does not enable Copilot or grant RSC.
 
-    For the January file permission upgrade, have users or administrators approve the new permission when prompted. Complete distribution and consent for all installations **before March 1, 2027**.
+    Starting **January 15, 2027**, have users or administrators approve the file permission when prompted on install or update. Complete distribution and consent for all installations **before March 1, 2027**, when Teams removes `tempauth` from file URLs and requires an access token for downloads.
 
 ## Verify the rollout
 
