@@ -5,7 +5,7 @@ from app.core.settings import settings
 from azure.identity import DefaultAzureCredential
 from azure.monitor.opentelemetry import configure_azure_monitor
 from microsoft_agents.activity import Activity
-from microsoft_agents.hosting.core.storage.transcript_logger import TranscriptLogger
+from microsoft_agents.hosting.core.storage import TranscriptLogger
 from opentelemetry import trace
 from opentelemetry.instrumentation.aiohttp_client import AioHttpClientInstrumentor
 from opentelemetry.instrumentation.openai_agents import OpenAIAgentsInstrumentor

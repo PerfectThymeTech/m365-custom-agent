@@ -24,7 +24,7 @@ async def on_error(context: TurnContext, error: Exception) -> None:
     )
 
 
-@copilot_apps["default"].activity(
+@copilot_apps["default"].conversation_update(
     ConversationUpdateTypes.MEMBERS_ADDED, auth_handlers=auth_handlers["default"]
 )
 async def on_members_added(context: TurnContext, state: TurnState) -> None:
@@ -115,8 +115,8 @@ async def on_sign_in_success(
     )
 
 
-@copilot_apps["default"].on_turn
-async def on_turn(context: TurnContext, state: TurnState) -> None:
+@copilot_apps["default"].before_turn
+async def on_turn(context: TurnContext, state: TurnState) -> bool:
     """
     Handle all turn activities.
 
@@ -124,7 +124,7 @@ async def on_turn(context: TurnContext, state: TurnState) -> None:
     :type context: TurnContext
     :param state: The TurnState object for maintaining state across turns.
     :type state: TurnState
-    :return: None
+    :return: True to continue routing the activity.
     """
     logger.info(
         f"Received activity of type: '{context.activity.type}' from user: '{context.activity.from_property.id}', channel id: '{context.activity.channel_id}', activity id: '{context.activity.id}', conversation id: '{context.activity.conversation.id}'.",
@@ -138,3 +138,4 @@ async def on_turn(context: TurnContext, state: TurnState) -> None:
             "conversation_id": context.activity.conversation.id,
         },
     )
+    return True
