@@ -12,14 +12,16 @@ class UserStateStoreItem(StoreItem):
     def __init__(
         self,
         file_uploaded: bool = False,
-        document_extraction_results: DocumentExtractionResults = DocumentExtractionResults(),
+        document_extraction_results: DocumentExtractionResults | None = None,
         last_response_id: str = None,
-        suggested_actions: dict[str, str] = {},
+        suggested_actions: dict[str, str] | None = None,
     ):
         self.file_uploaded = file_uploaded
-        self.document_extraction_results = document_extraction_results
+        self.document_extraction_results = (
+            document_extraction_results or DocumentExtractionResults()
+        )
         self.last_response_id = last_response_id
-        self.suggested_actions = suggested_actions
+        self.suggested_actions = suggested_actions or {}
 
     def store_item_to_json(self) -> dict:
         # Compress document extraction results

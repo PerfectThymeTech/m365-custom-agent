@@ -18,7 +18,11 @@ class Evaluator:
         tool_definitions: list[dict],
         tool_calls: list[dict],
     ) -> dict:
-        with tracer.start_as_current_span("evaluate_all_metrics"):
+        with tracer.start_as_current_span(
+            "evaluate_all_metrics",
+            record_exception=False,
+            set_status_on_exception=False,
+        ):
             logger.info(
                 f"Starting all guardrail evaluations for Agent Name: '{self.agent_name}'",
                 extra={"code": "EVALUATION_STARTED", "agent_name": self.agent_name},
@@ -49,7 +53,7 @@ class Evaluator:
                 "code": "EVALUATION_METRIC_RESULT_RELEVANCE",
                 "agent_name": self.agent_name,
             }
-            | result,
+            | _scores(result),
         )
         return result
 
@@ -76,7 +80,7 @@ class Evaluator:
                 "code": "EVALUATION_METRIC_RESULT_TASK_ADHERENCE",
                 "agent_name": self.agent_name,
             }
-            | result,
+            | _scores(result),
         )
         return result
 
@@ -93,6 +97,13 @@ class Evaluator:
                 "code": "EVALUATION_METRIC_RESULT_SELF_HARM",
                 "agent_name": self.agent_name,
             }
-            | result,
+            | _scores(result),
         )
         return result
+
+
+def _scores(result: dict) -> dict:
+    # Evaluator explanations can quote the source document.
+    return {
+        key: value for key, value in result.items() if isinstance(value, (int, float))
+    }

@@ -1,6 +1,6 @@
 from typing import Tuple
 
-from agents import Agent, OpenAIResponsesModel, Runner
+from agents import Agent, OpenAIResponsesModel, RunConfig, Runner
 from agents.model_settings import ModelSettings
 from agents.usage import Usage
 from app.core.globals import BACKGROUND_TASKS_DICT
@@ -192,7 +192,11 @@ class RootAgent:
         :return: A tuple containing the last response ID and the full response text.
         :rtype: Tuple[str, str]
         """
-        with tracer.start_as_current_span("agent_session[openai.agents]"):
+        with tracer.start_as_current_span(
+            "agent_session[openai.agents]",
+            record_exception=False,
+            set_status_on_exception=False,
+        ):
             # Create turn context
             agent_turn_context = AgentTurnContext(
                 query=input,
@@ -201,6 +205,7 @@ class RootAgent:
             # Generate agent response
             result = self.runner.run_streamed(
                 starting_agent=self.agent,
+                run_config=RunConfig(trace_include_sensitive_data=False),
                 input=input,
                 previous_response_id=last_response_id,
                 context=agent_turn_context,
@@ -230,13 +235,12 @@ class RootAgent:
                         else:
                             response_remaining += event.data.delta
                         response += event.data.delta
-            except Exception as e:
+            except Exception:
                 logger.error(
-                    f"Error streaming agent response: {e}",
-                    exc_info=True,
+                    "Error streaming agent response.",
                     extra={"code": "AGENT_RESPONSE_STREAMING_ERROR"},
                 )
-                raise e
+                raise
 
         # Stop the typing indicator if it was started
         if streaming_response_ended:
@@ -275,7 +279,11 @@ class RootAgent:
         :return: The final response text from the agent.
         :rtype: str
         """
-        with tracer.start_as_current_span("agent_session[openai.agents]"):
+        with tracer.start_as_current_span(
+            "agent_session[openai.agents]",
+            record_exception=False,
+            set_status_on_exception=False,
+        ):
             # Create turn context
             agent_turn_context = AgentTurnContext(
                 query=input,
@@ -285,6 +293,7 @@ class RootAgent:
             # Generate agent response
             result = await self.runner.run(
                 starting_agent=self.agent,
+                run_config=RunConfig(trace_include_sensitive_data=False),
                 input=input,
                 previous_response_id=last_response_id,
                 context=agent_turn_context,

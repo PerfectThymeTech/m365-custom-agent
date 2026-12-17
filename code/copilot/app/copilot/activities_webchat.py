@@ -1,5 +1,9 @@
 from app.copilot.action import SuggestedActionHandler
-from app.copilot.common import configure_context, get_suggested_actions_from_agent
+from app.copilot.common import (
+    configure_context,
+    end_stream,
+    get_suggested_actions_from_agent,
+)
 from app.copilot.copilot import auth_handlers, copilot_apps
 from app.copilot.handler_webchat import WebchatHandler
 from app.copilot.scenarios import ScenarioHandler
@@ -23,24 +27,9 @@ async def on_error(context: TurnContext, error: Exception) -> None:
     :type error: Exception
     :return: None
     """
-    logger.error(
-        f"An error occurred: {error}",
-        exc_info=True,
-        extra={"code": "ON_ERROR", "channel_id": "webchat"},
-    )
     await WebchatHandler.handle_error_response(context=context, error=error)
 
-    # End response stream if active
-    try:
-        await context.streaming_response.end_stream()
-    except RuntimeError as e:
-        logger.info(
-            f"Response stream has already ended: '{e}'",
-            extra={
-                "code": "ON_ERROR_RESPONSE_STREAM_ALREADY_ENDED",
-                "channel_id": "webchat",
-            },
-        )
+    await end_stream(context)
 
 
 @copilot_apps["webchat"].activity(
@@ -92,7 +81,7 @@ async def on_message(context: TurnContext, state: TurnState) -> None:
     """
     # Run some logging
     logger.info(
-        f"Processing message activity with text: '{context.activity.text}', channel id: '{context.activity.channel_id}', activity: '{context.activity.id}', conversation id: '{context.activity.conversation.id}'.",
+        "Processing Web Chat message.",
         extra={
             "code": "ON_MESSAGE",
             "channel_id": "webchat",
@@ -125,10 +114,18 @@ async def on_message(context: TurnContext, state: TurnState) -> None:
 
     # Only listen for attachments if more than zero attachments is present
     if not command and len(context.activity.attachments or []) > 0:
-        # Handle attachments
+        previous_count = len(
+            user_state_store_item.document_extraction_results.documents
+        )
         user_state_store_item = await WebchatHandler.handle_attachments(
             context=context, user_state_store_item=user_state_store_item
         )
+        if (
+            len(user_state_store_item.document_extraction_results.documents)
+            == previous_count
+        ):
+            await end_stream(context)
+            return
 
         # Send default scenario as carousel
         await ScenarioHandler(scenario_definitions=settings.SCENARIO_DEFINITIONS).send(
@@ -154,15 +151,6 @@ async def on_message(context: TurnContext, state: TurnState) -> None:
             )
             # Add suggested actions for next steps to suggested action handler
             for suggested_action in suggested_actions_response.suggested_actions:
-                logger.info(
-                    f"Adding suggested action: '{suggested_action.title}' with value: '{suggested_action.value}'",
-                    extra={
-                        "code": "ON_MESSAGE_SUGGESTED_ACTION_FROM_AGENT",
-                        "channel_id": "webchat",
-                        "title": suggested_action.title,
-                        "value": suggested_action.value,
-                    },
-                )
                 suggested_action_handler.add_suggested_action(
                     title=suggested_action.title,
                     prompt=suggested_action.prompt,
@@ -178,18 +166,7 @@ async def on_message(context: TurnContext, state: TurnState) -> None:
         path="ConversationState.user_state_store_item", value=user_state_store_item
     )
 
-    # End response stream if active
-    try:
-        await context.streaming_response.end_stream()
-    except RuntimeError as e:
-        logger.info(
-            f"Response stream has already ended: '{e}'",
-            exc_info=True,
-            extra={
-                "code": "ON_MESSAGE_RESPONSE_STREAM_ALREADY_ENDED",
-                "channel_id": "webchat",
-            },
-        )
+    await end_stream(context)
 
 
 @copilot_apps["webchat"].on_sign_in_success

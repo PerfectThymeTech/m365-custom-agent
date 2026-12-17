@@ -1,13 +1,16 @@
 import asyncio
+from collections.abc import Awaitable, Callable
 
 from app.agents.actions import SuggestedActionsAgent
 from app.core.settings import settings
+from app.files.downloads import FileDownloadError
+from app.files.extraction import FileExtractionClient
 from app.logs import setup_logging
-from app.models.agents import SuggestedActionsAgentResponse
-from app.models.attachments import AttachmentContent
+from app.models.agents import SuggestedActionsAgentResponse, UserStateStoreItem
+from app.models.attachments import DocumentExtractionResult
+from azure.core.exceptions import AzureError
 from microsoft_agents.activity.attachment import Attachment
 from microsoft_agents.hosting.core import TurnContext
-from pydantic import ValidationError
 
 logger = setup_logging(__name__)
 
@@ -24,107 +27,68 @@ def configure_context(context: TurnContext):
     context.streaming_response.set_generated_by_ai_label(True)
 
 
-def filter_attachments_by_type(
+async def end_stream(context: TurnContext) -> None:
+    if not context.streaming_response._ended:
+        await context.streaming_response.end_stream()
+
+
+async def process_files(
+    context: TurnContext,
+    user_state: UserStateStoreItem,
     attachments: list[Attachment],
-    supported_content_types: list[str],
-    supported_file_types: list[str],
-    ignored_content_types: list[str],
-    validate_file_types: bool = True,
-) -> tuple[list[Attachment], list[Attachment]]:
-    """
-    Filter attachments by content type.
-
-    :param attachments: Specified the list of Attachment objects to be filtered.
-    :type attachments: list[Attachment]
-    :param supported_content_types: Specifies the content types that are supported.
-    :type supported_content_types: list[str]
-    :param supported_file_types: Specifies the file types that are supported.
-    :type supported_file_types: list[str]
-    :return: A tuple containing two lists: supported attachments and unsupported attachments from the provided attachment list.
-    :rtype: tuple[list[Attachment], list[Attachment]]
-    """
-    # Initialize lists for supported and unsupported attachments
-    supported_attachments = []
-    unsupported_attachments = []
-
-    # Iterate through attachments and filter based on content type
-    for attachment in attachments:
-        if attachment.content_type in supported_content_types:
-            # Supported content type
-            logger.info(
-                f"Supported attachment '{attachment.name}' with content type '{attachment.content_type}' detected.",
-                extra={
-                    "code": "ATTACHMENT_CONTENT_TYPE_SUPPORTED",
-                    "attachment_name": attachment.name,
-                    "content_type": attachment.content_type,
-                },
+    download: Callable[[Attachment], Awaitable[bytes]],
+) -> None:
+    """Only add a file to the conversation after download and analysis succeed."""
+    client = FileExtractionClient(
+        api_key=settings.AZURE_CONTENT_UNDERSTANDING_API_KEY,
+        endpoint=settings.AZURE_CONTENT_UNDERSTANDING_ENDPOINT,
+        managed_identity_client_id=settings.MANAGED_IDENTITY_CLIENT_ID,
+    )
+    added = []
+    for number, attachment in enumerate(attachments, start=1):
+        name = attachment.name or f"File {number}"
+        await stream_string_in_chunks(context, f"\n\nProcessing file `{name}` ... ")
+        try:
+            data = await download(attachment)
+            await stream_string_in_chunks(context, "\nExtracting text from file ... ")
+            extracted = await asyncio.to_thread(client.extract_data, data)
+            if not extracted or not (extracted.markdown or "").strip():
+                raise FileDownloadError("No readable text was found in this file.")
+            cleaned, _ = await client.clean_extracted_data(
+                data=extracted,
+                keep_paragraphs=False,
+                keep_tables=False,
+                keep_figures=False,
+                keep_hyperlinks=False,
+                summarize_tables=False,
+                api_key=settings.AZURE_OPENAI_API_KEY,
+                endpoint=settings.AZURE_OPENAI_ENDPOINT,
+                model_name=settings.AZURE_OPENAI_MODEL_SLM_NAME,
+                instructions=settings.INSTRUCTIONS_TABLE_SUMMARY_AGENT,
             )
-
-            if validate_file_types:
-                try:
-                    # Validate attachment content
-                    attachment_content = AttachmentContent.model_validate(
-                        attachment.content
-                    )
-
-                    # Check if file type is supported
-                    if attachment_content.file_type.lower() in supported_file_types:
-                        logger.info(
-                            f"Supported attachment '{attachment.name}' with file type '{attachment_content.file_type}' detected.",
-                            extra={
-                                "code": "ATTACHMENT_FILE_TYPE_SUPPORTED",
-                                "attachment_name": attachment.name,
-                                "file_type": attachment_content.file_type,
-                            },
-                        )
-                        supported_attachments.append(attachment)
-                    else:
-                        logger.info(
-                            f"Unsupported attachment '{attachment.name}' with file type '{attachment_content.file_type}' detected.",
-                            extra={
-                                "code": "ATTACHMENT_FILE_TYPE_UNSUPPORTED",
-                                "attachment_name": attachment.name,
-                                "file_type": attachment_content.file_type,
-                            },
-                        )
-                        unsupported_attachments.append(attachment)
-
-                except ValidationError as e:
-                    # Unsupported file type
-                    logger.error(
-                        f"Failed to parse attachment content for {attachment.name}: {e}",
-                        exc_info=True,
-                        extra={
-                            "code": "ATTACHMENT_FILE_TYPE_ERROR",
-                            "attachment_name": attachment.name,
-                        },
-                    )
-                    unsupported_attachments.append(attachment)
-            else:
-                supported_attachments.append(attachment)
-        elif attachment.content_type in ignored_content_types:
-            # Ignored content type
-            logger.info(
-                f"Ignored attachment '{attachment.name}' with content type '{attachment.content_type}' detected.",
-                extra={
-                    "code": "ATTACHMENT_CONTENT_TYPE_IGNORED",
-                    "attachment_name": attachment.name,
-                    "content_type": attachment.content_type,
-                },
-            )
+        except FileDownloadError as error:
+            reason = str(error)
+        except (AzureError, TimeoutError, ValueError):
+            reason = "File analysis failed. Please try again."
         else:
-            # Unsupported content type
-            logger.info(
-                f"Unsupported attachment '{attachment.name}' with content type '{attachment.content_type}' detected.",
-                extra={
-                    "code": "ATTACHMENT_CONTENT_TYPE_UNSUPPORTED",
-                    "attachment_name": attachment.name,
-                    "content_type": attachment.content_type,
-                },
+            user_state.document_extraction_results.documents.append(
+                DocumentExtractionResult(title=name, data=cleaned)
             )
-            unsupported_attachments.append(attachment)
+            user_state.file_uploaded = True
+            added.append(f"`{name}`")
+            await stream_string_in_chunks(
+                context, "\n(100%) File processing completed.\n"
+            )
+            continue
 
-    return supported_attachments, unsupported_attachments
+        logger.warning("File not added: %s", reason, extra={"code": "FILE_NOT_ADDED"})
+        await stream_string_in_chunks(context, f"\nFile not added. {reason}\n")
+
+    if added:
+        await stream_string_in_chunks(
+            context,
+            f"\n\nAdded to the context: {', '.join(added)}. Send `/restart` to remove all files.\n\n",
+        )
 
 
 def get_html_from_attachment(attachments: list[Attachment]) -> str:
@@ -132,26 +96,16 @@ def get_html_from_attachment(attachments: list[Attachment]) -> str:
     html_message = ""
 
     # Iterate through attachments and filter based on content type
-    for attachment in attachments:
+    for attachment in attachments or []:
         match attachment.content_type:
             case "text/html":
                 if isinstance(attachment.content, str):
                     html_message = attachment.content
-                    logger.info(
-                        f"HTML attachment '{attachment.name}' processed successfully.",
-                        extra={
-                            "code": "HTML_ATTACHMENT_PROCESSED",
-                            "attachment_name": attachment.name,
-                        },
-                    )
                     return html_message
                 else:
                     logger.warning(
-                        f"HTML attachment content for {attachment.name} is not a string.",
-                        extra={
-                            "code": "HTML_ATTACHMENT_CONTENT_INVALID",
-                            "attachment_name": attachment.name,
-                        },
+                        "HTML attachment content is not a string.",
+                        extra={"code": "HTML_ATTACHMENT_CONTENT_INVALID"},
                     )
 
     return html_message

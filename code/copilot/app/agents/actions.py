@@ -39,10 +39,9 @@ class SuggestedActionsAgent(RootAgent):
             suggested_actions_response = (
                 SuggestedActionsAgentResponse.model_validate_json(result)
             )
-        except ValidationError as e:
+        except ValidationError:
             logger.error(
-                f"Error parsing suggested actions response: {e}",
-                exc_info=True,
+                "Error parsing suggested actions response.",
                 extra={"code": "SUGGESTED_ACTIONS_AGENT_PARSING_ERROR"},
             )
             suggested_actions_response = SuggestedActionsAgentResponse(
